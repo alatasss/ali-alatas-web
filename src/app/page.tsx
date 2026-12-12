@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, useEffect, useMemo } from "react";
-import { motion, AnimatePresence, useScroll, useTransform, useInView, useMotionValue, useSpring } from "framer-motion";
+import { motion, AnimatePresence, animate, useScroll, useTransform, useInView, useMotionValue, useMotionValueEvent, useReducedMotion, useSpring } from "framer-motion";
 import { MOODS, LOAN_DAYS, TILLNITE_URL, bookUrl, isReady, moodUrl, shelfStats, useTillniteShelf, type MoodKey, type ShelfData, type ShelfStats } from "@/lib/tillnite";
 import { LOGBOOK_URL, postUrl, useLogbookFeed, type LogbookData } from "@/lib/logbook";
 import type { LiveState, LiveStatus } from "@/lib/liveSync";
@@ -545,269 +545,401 @@ const Marquee = ({ text, color, bg }: { text: string; color: string; bg: string 
 );
 
 /* =========================================================
-   RADAR HEATMAP — circular polar grid with radar guidelines
-   labels live INSIDE each wedge as pretty pill chips
+   RADAR HEATMAP — polar heatmap of interests.
+   - the wheel gets painted clockwise when it scrolls in
+   - a radar sweep scans it: each lane pops out as the beam
+     passes, a blip hops along, the hub reads the lane out
+   - hover (desktop) or tap a lane / chip to lock it
+   - wide screens: labels ride along each lane (radial, so
+     they never collide); phones: labels move into a tidy
+     chip list under the wheel
 ========================================================= */
+const RADAR_ITEMS = [
+  { label: "Faith Vibes", heat: 0.96 },
+  { label: "Fiqh Hours", heat: 0.93 },
+  { label: "Sufi Hearts", heat: 0.92 },
+  { label: "Theo Talks", heat: 0.91 },
+  { label: "Big Ideas", heat: 0.9 },
+  { label: "History", heat: 0.89 },
+  { label: "Academia", heat: 0.88 },
+  { label: "Research", heat: 0.87 },
+  { label: "Teaching", heat: 0.87 },
+  { label: "Community", heat: 0.86 },
+  { label: "Social", heat: 0.85 },
+  { label: "Projects", heat: 0.84 },
+  { label: "Art Brain", heat: 0.83 },
+  { label: "Lit", heat: 0.82 },
+  { label: "Culture", heat: 0.81 },
+  { label: "Science", heat: 0.8 },
+];
+
+// hottest first; `chip` = label pill style that reads best on that colour
+const HEAT_LEVELS = [
+  { above: 0.93, color: C.red, word: "on fire", chip: "dark" },
+  { above: 0.9, color: C.pink, word: "obsessed", chip: "dark" },
+  { above: 0.86, color: C.lime, word: "locked in", chip: "light" },
+  { above: 0.83, color: "#05A552", word: "warm", chip: "dark" },
+  { above: 0.81, color: C.blue, word: "simmering", chip: "light" },
+  { above: -Infinity, color: "#FFD400", word: "warming up", chip: "light" },
+] as const;
+const heatLevel = (h: number) => HEAT_LEVELS.find((l) => h > l.above)!;
+
+const R_CX = 250;
+const R_CY = 250;
+const R_OUTER = 228;
+const R_INNER = 60;
+const R_SLICE = 360 / RADAR_ITEMS.length;
+const rad = (deg: number) => (deg * Math.PI) / 180;
+const polar = (r: number, deg: number): [number, number] => [R_CX + Math.cos(rad(deg)) * r, R_CY + Math.sin(rad(deg)) * r];
+const laneMid = (i: number) => i * R_SLICE - 90; // lane 0 points straight up
+const laneStart = (i: number) => laneMid(i) - R_SLICE / 2;
+
+function wedgePath(i: number) {
+  const s = laneStart(i);
+  const e = s + R_SLICE;
+  const [x1, y1] = polar(R_INNER, s);
+  const [x2, y2] = polar(R_OUTER, s);
+  const [x3, y3] = polar(R_OUTER, e);
+  const [x4, y4] = polar(R_INNER, e);
+  return `M ${x1} ${y1} L ${x2} ${y2} A ${R_OUTER} ${R_OUTER} 0 0 1 ${x3} ${y3} L ${x4} ${y4} A ${R_INNER} ${R_INNER} 0 0 0 ${x1} ${y1} Z`;
+}
+
+// pie slice from the first lane's edge, `p` of the way round (used to paint the wheel in)
+function piePath(p: number) {
+  const r = R_OUTER + 16;
+  if (p >= 0.999) return `M ${R_CX - r} ${R_CY} A ${r} ${r} 0 1 1 ${R_CX + r} ${R_CY} A ${r} ${r} 0 1 1 ${R_CX - r} ${R_CY} Z`;
+  const s = laneStart(0);
+  const e = s + 360 * Math.max(0.001, p);
+  const [x1, y1] = polar(r, s);
+  const [x2, y2] = polar(r, e);
+  return `M ${R_CX} ${R_CY} L ${x1} ${y1} A ${r} ${r} 0 ${e - s > 180 ? 1 : 0} 1 ${x2} ${y2} Z`;
+}
+
+const POP = 8; // how far the active lane slides out
+const SPRING = { type: "spring", stiffness: 380, damping: 22 } as const;
+
 function RadarMap() {
-  // Gen-z, playful, English labels. No percentages shown.
-  const items = [
-    { label: "Faith Vibes", heat: 0.96 },
-    { label: "Fiqh Hours", heat: 0.93 },
-    { label: "Sufi Hearts", heat: 0.92 },
-    { label: "Theo Talks", heat: 0.91 },
-    { label: "Big Ideas", heat: 0.9 },
-    { label: "History", heat: 0.89 },
-    { label: "Academia", heat: 0.88 },
-    { label: "Research", heat: 0.87 },
-    { label: "Teaching", heat: 0.87 },
-    { label: "Community", heat: 0.86 },
-    { label: "Social", heat: 0.85 },
-    { label: "Projects", heat: 0.84 },
-    { label: "Art Brain", heat: 0.83 },
-    { label: "Lit", heat: 0.82 },
-    { label: "Culture", heat: 0.81 },
-    { label: "Science", heat: 0.8 },
-  ];
+  const N = RADAR_ITEMS.length;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const shown = useInView(wrapRef, { once: true, margin: "-80px" });
+  const onScreen = useInView(wrapRef, { margin: "120px 0px" });
+  const reduce = useReducedMotion();
 
-  const N = items.length;
-  const cx = 250;
-  const cy = 250;
-  const rOuter = 235;
-  const rInner = 56;
-  const sliceAngle = 360 / N;
+  // --- intro: paint the wheel clockwise ---
+  const paint = useMotionValue(0);
+  const clipD = useTransform(paint, piePath);
+  useEffect(() => {
+    if (!shown) return;
+    if (reduce) return paint.set(1);
+    const c = animate(paint, 1, { duration: 1.6, ease: [0.65, 0, 0.35, 1], delay: 0.15 });
+    return () => c.stop();
+  }, [shown, reduce, paint]);
 
-  const heatColor = (h: number) => {
-    if (h > 0.93) return "#FF2D01";
-    if (h > 0.9) return "#FF78E5";
-    if (h > 0.86) return "#CEEF32";
-    if (h > 0.83) return "#05A552";
-    if (h > 0.81) return "#0395FF";
-    return "#FFD400";
-  };
+  // --- radar sweep: drives which lane is "being scanned" ---
+  const angle = useMotionValue(laneMid(0));
+  const [scan, setScan] = useState(0);
+  const [pinned, setPinned] = useState<number | null>(null);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const active = pinned ?? hovered ?? scan;
 
-  const wedgePath = (i: number) => {
-    const startDeg = i * sliceAngle - 90 - sliceAngle / 2;
-    const endDeg = startDeg + sliceAngle;
-    const sa = (startDeg * Math.PI) / 180;
-    const ea = (endDeg * Math.PI) / 180;
-    const x1 = cx + Math.cos(sa) * rInner;
-    const y1 = cy + Math.sin(sa) * rInner;
-    const x2 = cx + Math.cos(sa) * rOuter;
-    const y2 = cy + Math.sin(sa) * rOuter;
-    const x3 = cx + Math.cos(ea) * rOuter;
-    const y3 = cy + Math.sin(ea) * rOuter;
-    const x4 = cx + Math.cos(ea) * rInner;
-    const y4 = cy + Math.sin(ea) * rInner;
-    return `M ${x1} ${y1} L ${x2} ${y2} A ${rOuter} ${rOuter} 0 0 1 ${x3} ${y3} L ${x4} ${y4} A ${rInner} ${rInner} 0 0 0 ${x1} ${y1} Z`;
-  };
+  useEffect(() => {
+    if (!shown || !onScreen || reduce) return;
+    const from = angle.get();
+    const c = animate(angle, [from, from + 360], { duration: 16, ease: "linear", repeat: Infinity, delay: 1.6 });
+    return () => c.stop();
+  }, [shown, onScreen, reduce, angle]);
 
-  // Position the chip at the wedge midpoint, 70% out toward the rim
-  const chipTransform = (i: number) => {
-    const midDeg = i * sliceAngle - 90;
-    const a = (midDeg * Math.PI) / 180;
-    const r = rInner + (rOuter - rInner) * 0.62;
-    const lx = cx + Math.cos(a) * r;
-    const ly = cy + Math.sin(a) * r;
-    let rot = midDeg + 90;
-    if (rot > 90 && rot < 270) rot += 180;
-    return { lx, ly, rot };
-  };
+  useMotionValueEvent(angle, "change", (a) => {
+    const turned = (((a - laneStart(0)) % 360) + 360) % 360;
+    setScan(Math.floor(turned / R_SLICE) % N);
+  });
+
+  const beamD = useTransform(angle, (a) => {
+    const [x1, y1] = polar(R_OUTER, a);
+    const [x2, y2] = polar(R_OUTER, a - 38);
+    return `M ${R_CX} ${R_CY} L ${x1} ${y1} A ${R_OUTER} ${R_OUTER} 0 0 0 ${x2} ${y2} Z`;
+  });
+  const beamX = useTransform(angle, (a) => polar(R_OUTER, a)[0]);
+  const beamY = useTransform(angle, (a) => polar(R_OUTER, a)[1]);
+
+  const toggle = (i: number) => setPinned((p) => (p === i ? null : i));
+  const hoverIn = (i: number) => (e: React.PointerEvent) => e.pointerType === "mouse" && setHovered(i);
+
+  const act = RADAR_ITEMS[active];
+  const actLevel = heatLevel(act.heat);
+  const [popX, popY] = [Math.cos(rad(laneMid(active))) * POP, Math.sin(rad(laneMid(active))) * POP];
+  const [blipX, blipY] = polar(R_INNER + (R_OUTER - R_INNER) * 0.88, laneMid(active));
 
   return (
-    <div className="relative w-full max-w-[600px] mx-auto">
-      <svg viewBox="0 0 500 500" className="w-full h-full">
+    <div ref={wrapRef} className="relative w-full max-w-[600px] mx-auto">
+      <svg viewBox="0 0 500 500" className="w-full h-auto overflow-visible select-none" role="img" aria-label="Interest heatmap">
         <defs>
           <radialGradient id="radarGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#1a1a1a" stopOpacity="0" />
-            <stop offset="100%" stopColor="#1a1a1a" stopOpacity="0.06" />
+            <stop offset="0%" stopColor={C.ink} stopOpacity="0" />
+            <stop offset="100%" stopColor={C.ink} stopOpacity="0.08" />
           </radialGradient>
+          <clipPath id="radarPaint">
+            <motion.path d={clipD} />
+          </clipPath>
         </defs>
 
-        {/* base disk + gentle glow */}
-        <circle cx={cx} cy={cy} r={rOuter + 4} fill="url(#radarGlow)" />
-
-        {/* heatmap wedges */}
-        {items.map((it, i) => (
-          <motion.path
-            key={`wedge-${it.label}`}
-            d={wedgePath(i)}
-            fill={heatColor(it.heat)}
-            stroke={C.ink}
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-            initial={{ opacity: 0, scale: 0.4 }}
-            whileInView={{ opacity: 1, scale: 1 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.5, delay: 0.2 + i * 0.05, ease: [0.16, 1, 0.3, 1] }}
-            style={{ transformOrigin: `${cx}px ${cy}px` }}
-          >
-            <title>{it.label}</title>
-          </motion.path>
-        ))}
-
-        {/* RADAR GRID LINES — concentric rings */}
-        {[0.25, 0.5, 0.75, 1].map((k, i) => (
-          <motion.circle
-            key={`ring-${i}`}
-            cx={cx}
-            cy={cy}
-            r={rInner + (rOuter - rInner) * k}
-            fill="none"
-            stroke={C.ink}
-            strokeOpacity={i === 3 ? 1 : 0.55}
-            strokeWidth={i === 3 ? 2.5 : 1}
-            strokeDasharray={i === 3 ? "0" : "3 5"}
-            initial={{ pathLength: 0, opacity: 0 }}
-            whileInView={{ pathLength: 1, opacity: 1 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.9, delay: 0.6 + i * 0.08 }}
-          />
-        ))}
-
-        {/* RADAR GRID LINES — spokes between every wedge */}
-        {items.map((_, i) => {
-          const a = ((i * sliceAngle - 90 - sliceAngle / 2) * Math.PI) / 180;
-          return (
-            <motion.line
-              key={`spoke-${i}`}
-              x1={cx + Math.cos(a) * rInner}
-              y1={cy + Math.sin(a) * rInner}
-              x2={cx + Math.cos(a) * rOuter}
-              y2={cy + Math.sin(a) * rOuter}
-              stroke={C.ink}
-              strokeOpacity="0.45"
-              strokeWidth="1"
-              strokeDasharray="2 4"
-              initial={{ pathLength: 0 }}
-              whileInView={{ pathLength: 1 }}
-              viewport={{ once: true }}
-              transition={{ duration: 0.5, delay: 0.7 + i * 0.03 }}
-            />
-          );
-        })}
-
-        {/* RADAR GRID LINES — north/south/east/west cross axes */}
-        {[0, 90, 180, 270].map((deg) => {
-          const a = (deg * Math.PI) / 180;
-          return (
-            <line
-              key={`axis-${deg}`}
-              x1={cx + Math.cos(a) * rInner}
-              y1={cy + Math.sin(a) * rInner}
-              x2={cx + Math.cos(a) * (rOuter + 6)}
-              y2={cy + Math.sin(a) * (rOuter + 6)}
-              stroke={C.ink}
-              strokeWidth="1.5"
-              strokeOpacity="0.6"
-            />
-          );
-        })}
-
-        {/* SWEEPING radar line */}
-        <motion.g
-          style={{ originX: `${cx}px`, originY: `${cy}px` }}
-          animate={{ rotate: 360 }}
-          transition={{ duration: 9, repeat: Infinity, ease: "linear" }}
-        >
-          <defs>
-            <linearGradient id="radarSweep" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#1a1a1a" stopOpacity="0" />
-              <stop offset="100%" stopColor="#1a1a1a" stopOpacity="0.5" />
-            </linearGradient>
-          </defs>
-          <path
-            d={`M ${cx} ${cy} L ${cx + rOuter} ${cy} A ${rOuter} ${rOuter} 0 0 0 ${cx + Math.cos(-Math.PI / 5) * rOuter} ${cy + Math.sin(-Math.PI / 5) * rOuter} Z`}
-            fill="url(#radarSweep)"
-            opacity="0.35"
-          />
-        </motion.g>
-
-        {/* outer ring (re-stroked on top to stay sharp) */}
-        <circle cx={cx} cy={cy} r={rOuter} fill="none" stroke={C.ink} strokeWidth="2.5" />
-
-        {/* PILL CHIP labels INSIDE each wedge — keep small to avoid collisions */}
-        {items.map((it, i) => {
-          const { lx, ly, rot } = chipTransform(i);
-          const dark = it.heat <= 0.83 || (it.heat > 0.86 && it.heat <= 0.9);
-          const chipBg = dark ? "#FFFBF3" : "#1a1a1a";
-          const chipFg = dark ? "#1a1a1a" : "#FFFBF3";
-          const w = Math.max(58, it.label.length * 6.6 + 14);
-          const h = 18;
-          return (
-            <motion.g
-              key={`chip-${it.label}`}
-              initial={{ opacity: 0, scale: 0.6 }}
-              whileInView={{ opacity: 1, scale: 1 }}
-              viewport={{ once: true }}
-              transition={{ duration: 0.4, delay: 1.1 + i * 0.04 }}
-              transform={`rotate(${rot} ${lx} ${ly})`}
-            >
-              <rect
-                x={lx - w / 2}
-                y={ly - h / 2}
-                width={w}
-                height={h}
-                rx={h / 2}
-                ry={h / 2}
-                fill={chipBg}
-                stroke="#1a1a1a"
-                strokeWidth="1.5"
-              />
-              <text
-                x={lx}
-                y={ly + 0.5}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fontFamily="system-ui, sans-serif"
-                fontWeight="900"
-                fontSize="10"
-                fill={chipFg}
-                letterSpacing="0.2"
-              >
-                {it.label}
-              </text>
-            </motion.g>
-          );
-        })}
-
-        {/* inner hub */}
+        {/* soft halo that breathes */}
         <motion.circle
-          cx={cx}
-          cy={cy}
-          r={rInner}
-          fill={C.bg}
-          stroke={C.ink}
-          strokeWidth="2.5"
-          animate={{ scale: [1, 1.05, 1] }}
-          transition={{ duration: 2.4, repeat: Infinity }}
-          style={{ originX: `${cx}px`, originY: `${cy}px` }}
+          cx={R_CX}
+          cy={R_CY}
+          fill="url(#radarGlow)"
+          initial={{ r: R_OUTER, opacity: 0 }}
+          animate={shown ? (reduce ? { r: R_OUTER + 10, opacity: 1 } : { r: [R_OUTER + 4, R_OUTER + 16, R_OUTER + 4], opacity: 1 }) : {}}
+          transition={{ r: { duration: 4, repeat: Infinity, ease: "easeInOut" }, opacity: { duration: 0.6 } }}
         />
-        <text
-          x={cx}
-          y={cy - 6}
-          textAnchor="middle"
-          dominantBaseline="middle"
-          fontFamily="system-ui, sans-serif"
-          fontWeight="900"
-          fontSize="13"
-          fill={C.ink}
-        >
-          live
-        </text>
-        <text
-          x={cx}
-          y={cy + 10}
-          textAnchor="middle"
-          dominantBaseline="middle"
-          fontFamily="system-ui, sans-serif"
-          fontWeight="800"
-          fontSize="9"
-          fill={C.red}
-          letterSpacing="1"
-        >
-          HEATMAP
-        </text>
+
+        {/* heat lanes, painted in clockwise */}
+        <g clipPath="url(#radarPaint)">
+          {RADAR_ITEMS.map((it, i) => {
+            const on = i === active;
+            const dx = Math.cos(rad(laneMid(i))) * POP;
+            const dy = Math.sin(rad(laneMid(i))) * POP;
+            return (
+              <motion.path
+                key={it.label}
+                d={wedgePath(i)}
+                fill={heatLevel(it.heat).color}
+                stroke={C.ink}
+                strokeWidth={on ? 2.5 : 1.5}
+                strokeLinejoin="round"
+                className="cursor-pointer"
+                animate={{ x: on ? dx : 0, y: on ? dy : 0, opacity: pinned !== null && !on ? 0.35 : 1 }}
+                transition={{ x: SPRING, y: SPRING, opacity: { duration: 0.3 } }}
+                whileTap={{ opacity: 0.8 }}
+                onPointerEnter={hoverIn(i)}
+                onPointerLeave={() => setHovered(null)}
+                onClick={() => toggle(i)}
+              >
+                <title>{`${it.label}: ${heatLevel(it.heat).word}`}</title>
+              </motion.path>
+            );
+          })}
+        </g>
+
+        {/* radar grid — rings + spokes draw themselves in */}
+        <g pointerEvents="none">
+          {[0.25, 0.5, 0.75].map((k, i) => (
+            <motion.circle
+              key={`ring-${k}`}
+              cx={R_CX}
+              cy={R_CY}
+              r={R_INNER + (R_OUTER - R_INNER) * k}
+              fill="none"
+              stroke={C.ink}
+              strokeOpacity={0.45}
+              strokeWidth={1}
+              strokeDasharray="3 5"
+              initial={{ pathLength: 0, opacity: 0 }}
+              animate={shown ? { pathLength: 1, opacity: 1 } : {}}
+              transition={{ duration: 1, delay: 0.9 + i * 0.12, ease: "easeOut" }}
+            />
+          ))}
+          {[0, 90, 180, 270].map((deg, i) => {
+            const [x1, y1] = polar(R_INNER, deg);
+            const [x2, y2] = polar(R_OUTER + 8, deg);
+            return (
+              <motion.line
+                key={`axis-${deg}`}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={C.ink}
+                strokeWidth={1.5}
+                strokeOpacity={0.55}
+                initial={{ pathLength: 0 }}
+                animate={shown ? { pathLength: 1 } : {}}
+                transition={{ duration: 0.6, delay: 1.1 + i * 0.08 }}
+              />
+            );
+          })}
+        </g>
+
+        {/* the sweeping beam */}
+        {!reduce && (
+          <motion.g pointerEvents="none" initial={{ opacity: 0 }} animate={shown ? { opacity: 1 } : {}} transition={{ delay: 1.6, duration: 0.5 }}>
+            <motion.path d={beamD} fill={C.ink} fillOpacity={0.13} />
+            <motion.line x1={R_CX} y1={R_CY} x2={beamX} y2={beamY} stroke={C.ink} strokeWidth={2.5} strokeLinecap="round" />
+          </motion.g>
+        )}
+
+        {/* outer rim */}
+        <motion.circle
+          cx={R_CX}
+          cy={R_CY}
+          r={R_OUTER}
+          fill="none"
+          stroke={C.ink}
+          strokeWidth={3}
+          pointerEvents="none"
+          initial={{ pathLength: 0 }}
+          animate={shown ? { pathLength: 1 } : {}}
+          transition={{ duration: 1.6, ease: [0.65, 0, 0.35, 1], delay: 0.15 }}
+          style={{ rotate: -90 - R_SLICE / 2 }}
+        />
+
+        {/* lane labels along each lane (wide screens only) */}
+        <g className="hidden md:inline" pointerEvents="none">
+          {RADAR_ITEMS.map((it, i) => {
+            const mid = laneMid(i);
+            const [lx, ly] = polar(R_INNER + (R_OUTER - R_INNER) * 0.58, mid);
+            const rot = Math.cos(rad(mid)) < -0.01 ? mid + 180 : mid; // keep text upright
+            const on = i === active;
+            const light = heatLevel(it.heat).chip === "light";
+            const w = it.label.length * 6.9 + 18;
+            const h = 19;
+            return (
+              // pop (framer translate) → static radial rotation → fade-in
+              <motion.g
+                key={it.label}
+                animate={{ x: on ? Math.cos(rad(mid)) * POP : 0, y: on ? Math.sin(rad(mid)) * POP : 0 }}
+                transition={SPRING}
+              >
+                <g transform={`rotate(${rot} ${lx} ${ly})`}>
+                  <motion.g initial={{ opacity: 0 }} animate={shown ? { opacity: 1 } : {}} transition={{ delay: 1.3 + i * 0.04, duration: 0.35 }}>
+                    <rect
+                      x={lx - w / 2}
+                      y={ly - h / 2}
+                      width={w}
+                      height={h}
+                      rx={h / 2}
+                      fill={on ? C.ink : light ? C.bg : C.ink}
+                      stroke={C.ink}
+                      strokeWidth={1.5}
+                    />
+                    <text
+                      x={lx}
+                      y={ly + 0.5}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontFamily="system-ui, sans-serif"
+                      fontWeight={900}
+                      fontSize={10.5}
+                      letterSpacing={0.2}
+                      fill={on ? C.lime : light ? C.ink : C.bg}
+                    >
+                      {it.label}
+                    </text>
+                  </motion.g>
+                </g>
+              </motion.g>
+            );
+          })}
+        </g>
+
+        {/* blip that hops to the active lane + a ping ripple */}
+        <g pointerEvents="none">
+          {shown && (
+            <motion.circle
+              key={`ping-${active}`}
+              cx={blipX + popX}
+              cy={blipY + popY}
+              fill="none"
+              stroke={C.ink}
+              strokeWidth={2}
+              initial={{ r: 5, opacity: 0.9 }}
+              animate={{ r: 24, opacity: 0 }}
+              transition={{ duration: 0.9, ease: "easeOut" }}
+            />
+          )}
+          <motion.circle
+            r={6}
+            fill={C.bg}
+            stroke={C.ink}
+            strokeWidth={2.5}
+            initial={false}
+            animate={{ cx: blipX + popX, cy: blipY + popY, opacity: shown ? 1 : 0 }}
+            transition={{ ...SPRING, opacity: { delay: 1.6 } }}
+          />
+        </g>
+
+        {/* hub: reads out the active lane */}
+        <motion.circle
+          cx={R_CX}
+          cy={R_CY}
+          fill={C.bg}
+          strokeWidth={3}
+          initial={{ r: 0 }}
+          animate={shown ? { r: reduce ? R_INNER : [R_INNER, R_INNER + 3, R_INNER], stroke: pinned !== null ? C.red : C.ink } : {}}
+          transition={{ r: reduce ? { duration: 0.4 } : { duration: 2.4, repeat: Infinity, ease: "easeInOut" }, stroke: { duration: 0.3 } }}
+        />
+        <AnimatePresence initial={false} mode="wait">
+          <motion.g
+            key={act.label}
+            pointerEvents="none"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: shown ? 1 : 0, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <text x={R_CX} y={R_CY - 7} textAnchor="middle" dominantBaseline="middle" fontFamily="system-ui, sans-serif" fontWeight={900} fontSize={act.label.length > 9 ? 12 : 14} fill={C.ink}>
+              {act.label}
+            </text>
+            <text x={R_CX} y={R_CY + 12} textAnchor="middle" dominantBaseline="middle" fontFamily="system-ui, sans-serif" fontWeight={800} fontSize={8.5} letterSpacing={1} fill={C.red}>
+              {actLevel.word.toUpperCase()}
+            </text>
+          </motion.g>
+        </AnimatePresence>
       </svg>
+
+      {/* phones: labels as a tidy chip list; the highlight glides with the scan */}
+      <div className="md:hidden mt-6 grid grid-cols-2 gap-2">
+        {RADAR_ITEMS.map((it, i) => {
+          const lvl = heatLevel(it.heat);
+          const on = i === active;
+          return (
+            <motion.button
+              key={it.label}
+              type="button"
+              aria-pressed={pinned === i}
+              onClick={() => toggle(i)}
+              initial={{ opacity: 0, y: 14, scale: 0.9 }}
+              animate={shown ? { opacity: 1, y: 0, scale: 1 } : {}}
+              transition={{ delay: 0.5 + i * 0.035, type: "spring", stiffness: 420, damping: 26 }}
+              whileTap={{ scale: 0.94 }}
+              className="relative flex items-center gap-2 rounded-full border-2 border-[#1a1a1a] bg-white px-3 py-2 text-left"
+              style={{ boxShadow: pinned === i ? "3px 3px 0 0 #1a1a1a" : "none" }}
+            >
+              {on && (
+                <motion.span
+                  layoutId="radar-chip-active"
+                  className="absolute inset-0 rounded-full"
+                  style={{ backgroundColor: lvl.color }}
+                  transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                />
+              )}
+              <span className="relative w-3 h-3 shrink-0 rounded-full border-2 border-[#1a1a1a]" style={{ backgroundColor: lvl.color }} />
+              <span className="relative min-w-0 truncate text-xs font-black">{it.label}</span>
+            </motion.button>
+          );
+        })}
+      </div>
+
+      {/* heat key */}
+      <div className="mt-5 flex flex-wrap justify-center gap-x-3 gap-y-2">
+        {HEAT_LEVELS.map((l, i) => (
+          <motion.span
+            key={l.word}
+            initial={{ opacity: 0, y: 8 }}
+            animate={shown ? { opacity: actLevel.word === l.word ? 1 : 0.55, y: 0 } : {}}
+            transition={{ opacity: { duration: 0.25 }, y: { delay: 1.4 + i * 0.05 } }}
+            className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider"
+          >
+            <motion.span
+              className="w-2.5 h-2.5 rounded-full border-2 border-[#1a1a1a]"
+              style={{ backgroundColor: l.color }}
+              animate={{ scale: actLevel.word === l.word ? 1.35 : 1 }}
+              transition={SPRING}
+            />
+            {l.word}
+          </motion.span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1338,7 +1470,7 @@ export default function Home() {
             <div className="relative">
               <RadarMap />
               <div className="mt-4 text-center">
-                <span className="text-xs font-bold tracking-widest uppercase opacity-60">⟢ interest heatmap · live</span>
+                <span className="text-xs font-bold tracking-widest uppercase opacity-60">⟢ live heatmap · tap to lock it</span>
               </div>
             </div>
           </Reveal>
