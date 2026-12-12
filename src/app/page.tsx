@@ -1,7 +1,8 @@
 "use client";
 
 import { useRef, useState, useEffect, useMemo } from "react";
-import { motion, AnimatePresence, animate, useScroll, useTransform, useInView, useMotionValue, useMotionValueEvent, useReducedMotion, useSpring } from "framer-motion";
+import { motion, AnimatePresence, MotionConfig, animate, useScroll, useTransform, useInView, useMotionValue, useMotionValueEvent, useReducedMotion, useSpring, type MotionValue, type Variants } from "framer-motion";
+import { CountUp, Depth, Letters, Magnetic, Marker, Marquee, Parallax, PopIn, RevealHeading, STAGGER, ScrollProgress, Tilt, Words, usePointerParallax } from "@/components/motion";
 import { MOODS, LOAN_DAYS, TILLNITE_URL, bookUrl, isReady, moodUrl, shelfStats, useTillniteShelf, type MoodKey, type ShelfData, type ShelfStats } from "@/lib/tillnite";
 import { LOGBOOK_URL, postUrl, useLogbookFeed, type LogbookData } from "@/lib/logbook";
 import type { LiveState, LiveStatus } from "@/lib/liveSync";
@@ -420,6 +421,7 @@ const Decor = ({
   spin = true,
   mobileFactor = 0.45,
   mobileOpacity = 0.28,
+  progress,
 }: {
   src: string;
   x: string;
@@ -430,6 +432,7 @@ const Decor = ({
   spin?: boolean;
   mobileFactor?: number;
   mobileOpacity?: number;
+  progress?: MotionValue<number>;
 }) => {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -439,12 +442,13 @@ const Decor = ({
     return () => window.removeEventListener("resize", calc);
   }, []);
   const renderedSize = isMobile ? Math.round(size * mobileFactor) : size;
+  // scroll parallax: bigger stickers sit "closer" and drift further
+  const drift = (renderedSize / 300) * 140;
+  const still = useMotionValue(0.5);
+  const driftY = useTransform(progress ?? still, [0, 1], [drift, -drift]);
   return (
-    <motion.img
-      src={src}
-      alt=""
+    <motion.div
       aria-hidden
-      draggable={false}
       className="absolute pointer-events-none select-none"
       style={{
         left: x,
@@ -452,19 +456,29 @@ const Decor = ({
         width: renderedSize,
         height: renderedSize,
         opacity: isMobile ? mobileOpacity : 1,
+        y: driftY,
       }}
-      animate={{
-        y: [0, -22, 0],
-        rotate: spin ? [0, 360] : [-8, 8, -8],
-        scale: [1, 1.08, 1],
-      }}
-      transition={{ duration: dur, repeat: Infinity, ease: "easeInOut", delay }}
-    />
+    >
+      <motion.img
+        src={src}
+        alt=""
+        draggable={false}
+        className="w-full h-full"
+        animate={{
+          y: [0, -22, 0],
+          rotate: spin ? [0, 360] : [-8, 8, -8],
+          scale: [1, 1.08, 1],
+        }}
+        transition={{ duration: dur, repeat: Infinity, ease: "easeInOut", delay }}
+      />
+    </motion.div>
   );
 };
 
 // A scattered field of the public SVGs — varied sizes (XL / L / M / S), non-uniform
 const ScatteredDecor = ({ offset = 0 }: { offset?: number }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const { scrollYProgress } = useScroll({ target: ref, offset: ["start end", "end start"] });
   const layout = [
     { x: "4%", y: "10%", size: 300, dur: 14, spin: false }, // XL
     { x: "84%", y: "6%", size: 128, dur: 9, spin: true },    // M
@@ -478,9 +492,10 @@ const ScatteredDecor = ({ offset = 0 }: { offset?: number }) => {
     { x: "60%", y: "62%", size: 116, dur: 11, spin: true },  // M
   ];
   return (
-    <div className="absolute inset-0 overflow-hidden">
+    <div ref={ref} className="absolute inset-0 overflow-hidden">
       {layout.map((it, i) => (
         <Decor
+          progress={scrollYProgress}
           key={i}
           src={ICONS[(i + offset) % ICONS.length]}
           x={it.x}
@@ -520,29 +535,6 @@ const Reveal = ({
     </motion.div>
   );
 };
-
-/* =========================================================
-   MARQUEE
-========================================================= */
-const Marquee = ({ text, color, bg }: { text: string; color: string; bg: string }) => (
-  <div className="overflow-hidden border-y-[3px] border-[#1a1a1a] py-3" style={{ backgroundColor: bg }}>
-    <motion.div
-      className="flex whitespace-nowrap"
-      animate={{ x: ["0%", "-50%"] }}
-      transition={{ duration: 25, repeat: Infinity, ease: "linear" }}
-    >
-      {[...Array(8)].map((_, i) => (
-        <span
-          key={i}
-          className="text-3xl md:text-5xl font-black tracking-tight px-10"
-          style={{ color }}
-        >
-          {text}
-        </span>
-      ))}
-    </motion.div>
-  </div>
-);
 
 /* =========================================================
    RADAR HEATMAP — polar heatmap of interests.
@@ -1039,7 +1031,7 @@ function LogbookFeed({ sync }: { sync: LiveState<LogbookData> }) {
           feed.entries.map((e, i) => {
             const tag = categoryStyle(e.category?.slug);
             return (
-              <motion.li key={e.slug} layout initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 + i * 0.08 }}>
+              <motion.li key={e.slug} layout initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 + i * 0.08 }} whileHover={{ x: 6, transition: { type: "spring", stiffness: 420, damping: 18 } }}>
                 <a href={postUrl(e.slug)} target="_blank" rel="noopener noreferrer" className="group block border-b border-[#1a1a1a]/25 pb-3">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black border-2 border-[#1a1a1a]" style={{ backgroundColor: tag.bg, color: tag.fg }}>
@@ -1097,23 +1089,26 @@ function LogbookSection() {
       <ScatteredDecor offset={6} />
       <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1.2fr_1fr] gap-12 items-start">
         <div>
-          <Reveal>
+          <PopIn>
             <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.lime }}>
               External archive
             </span>
-          </Reveal>
-          <Reveal delay={0.1}>
-            <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
-              <span style={{ color: C.ink }}>The </span><span style={{ color: C.blue }}>Logbook.</span>
-            </h2>
-          </Reveal>
+          </PopIn>
+          <RevealHeading className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
+            <span style={{ color: C.ink }}>
+              <Words text="The" />{" "}
+            </span>
+            <span style={{ color: C.blue }}>
+              <Words text="Logbook." />
+            </span>
+          </RevealHeading>
           <Reveal delay={0.2}>
             <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">A live timeline of papers, fiction, poetry, and 2am thoughts that actually stuck.</p>
           </Reveal>
           <Reveal delay={0.3}>
             <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
               This is the{" "}
-              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.pink }}>raw feed</span>{" "}
+              <Marker color={C.pink}>raw feed</Marker>{" "}
               behind everything: academic papers, fiction, poetry, civilization takes, and journal notes
               {total ? <>, <span className="font-bold">{total} entries</span> so far</> : null}. The latest ones on the right come straight from the Logbook, so they show up here the moment I hit publish.
             </p>
@@ -1125,14 +1120,18 @@ function LogbookSection() {
             </p>
           </Reveal>
           <Reveal delay={0.5}>
-            <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={LOGBOOK_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.blue, color: C.paper }}>
-              Open latest entries
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </motion.a>
+            <Magnetic>
+              <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={LOGBOOK_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.blue, color: C.paper }}>
+                Open latest entries
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </motion.a>
+            </Magnetic>
           </Reveal>
         </div>
         <Reveal delay={0.2}>
-          <LogbookFeed sync={sync} />
+          <Tilt>
+            <LogbookFeed sync={sync} />
+          </Tilt>
         </Reveal>
       </div>
     </section>
@@ -1171,11 +1170,20 @@ function TillniteShelfCard({ sync, stats }: { sync: LiveState<ShelfData>; stats:
 
       {/* shelf in numbers */}
       <div className="grid grid-cols-3 gap-2 mb-2">
-        {tiles.map((t) => (
-          <div key={t.label} className="rounded-2xl border-[2px] border-[#1a1a1a] px-3 py-2.5" style={{ backgroundColor: t.bg }}>
+        {tiles.map((t, i) => (
+          <motion.div
+            key={t.label}
+            className="rounded-2xl border-[2px] border-[#1a1a1a] px-3 py-2.5"
+            style={{ backgroundColor: t.bg }}
+            initial={{ opacity: 0, y: 16, scale: 0.85 }}
+            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+            viewport={{ once: true }}
+            transition={{ type: "spring", stiffness: 380, damping: 18, delay: 0.1 + i * 0.08 }}
+            whileHover={{ y: -4, rotate: i % 2 ? 2 : -2, transition: { type: "spring", stiffness: 420, damping: 18 } }}
+          >
             <LiveNumber value={t.n} className="font-black text-2xl sm:text-3xl leading-none tracking-tight" />
             <div className="text-[10px] sm:text-[11px] font-bold opacity-80 leading-tight mt-1">{t.label}</div>
-          </div>
+          </motion.div>
         ))}
       </div>
 
@@ -1194,6 +1202,8 @@ function TillniteShelfCard({ sync, stats }: { sync: LiveState<ShelfData>; stats:
               whileInView={{ opacity: 1, scale: 1 }}
               viewport={{ once: true }}
               transition={{ delay: 0.1 + i * 0.08 }}
+              whileHover={{ y: -4, rotate: i % 2 ? 1.5 : -1.5, transition: { type: "spring", stiffness: 420, damping: 18 } }}
+              whileTap={{ scale: 0.96 }}
               className="group block rounded-2xl border-[2px] border-[#1a1a1a] p-3"
               style={{ backgroundColor: s.bg, color: s.fg }}
             >
@@ -1224,7 +1234,7 @@ function TillniteShelfCard({ sync, stats }: { sync: LiveState<ShelfData>; stats:
           stats.fresh.map((b, i) => {
             const ready = isReady(b);
             return (
-              <motion.li key={b.id} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.06 }}>
+              <motion.li key={b.id} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.06 }} whileHover={{ x: -6, transition: { type: "spring", stiffness: 420, damping: 18 } }}>
                 <a
                   href={bookUrl(b.id)}
                   target="_blank"
@@ -1275,27 +1285,31 @@ function TillniteSection() {
       <ScatteredDecor offset={8} />
       <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1fr_1.2fr] gap-12 items-start">
         <Reveal delay={0.2}>
-          <TillniteShelfCard sync={sync} stats={stats} />
+          <Tilt>
+            <TillniteShelfCard sync={sync} stats={stats} />
+          </Tilt>
         </Reveal>
         <div>
-          <Reveal>
+          <PopIn>
             <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.red, color: C.paper }}>
               Library
             </span>
-          </Reveal>
-          <Reveal delay={0.1}>
-            <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
-              <span style={{ color: C.ink }}>Tillnite</span>{" "}
-              <span className="font-black" style={{ color: C.pink }}>Studio.</span>
-            </h2>
-          </Reveal>
+          </PopIn>
+          <RevealHeading className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
+            <span style={{ color: C.ink }}>
+              <Words text="Tillnite" />
+            </span>{" "}
+            <span className="font-black" style={{ color: C.pink }}>
+              <Words text="Studio." />
+            </span>
+          </RevealHeading>
           <Reveal delay={0.2}>
             <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">My little home library, now online, and yes, you can actually borrow stuff.</p>
           </Reveal>
           <Reveal delay={0.3}>
             <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
               Tillnite is where my rabbit holes live rent free:{" "}
-              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>{stats ? `${stats.total} real books` : "real books"}</span>{" "}
+              <Marker color={C.lime}>{stats ? `${stats.total} real books` : "real books"}</Marker>{" "}
               off my own shelves, sorted into four reading moods. You{" "}
               <span className="font-bold" style={{ color: C.blue }}>login</span>, pick a mood, send a{" "}
               <span className="font-bold" style={{ color: C.pink }}>borrow</span> request, and once I OK it the book is yours for {LOAN_DAYS} days. Then you{" "}
@@ -1305,15 +1319,17 @@ function TillniteSection() {
           <Reveal delay={0.4}>
             <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-8">
               The shelf on that card is the same one, synced live: if it says{" "}
-              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>available</span>, it&apos;s actually sitting there waiting for you. The name? Most of it gets built{" "}
+              <Marker color={C.lime}>available</Marker>, it&apos;s actually sitting there waiting for you. The name? Most of it gets built{" "}
               <span className="font-bold" style={{ color: C.red }}>till nite</span>, way past closing time.
             </p>
           </Reveal>
           <Reveal delay={0.5}>
-            <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={TILLNITE_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.pink, color: C.ink }}>
-              Enter the library
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </motion.a>
+            <Magnetic>
+              <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={TILLNITE_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.pink, color: C.ink }}>
+                Enter the library
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </motion.a>
+            </Magnetic>
           </Reveal>
         </div>
       </div>
@@ -1322,203 +1338,330 @@ function TillniteSection() {
 }
 
 /* =========================================================
+   FOOTER — staggered socials, draggable stickers, back to top
+========================================================= */
+const SOCIALS = [
+  { label: "Instagram", href: "https://instagram.com/alataasss", bg: C.pink },
+  { label: "Twitter", href: "https://twitter.com/alataasss", bg: C.blue },
+  { label: "X", href: "https://x.com/alataasss", bg: C.ink },
+  { label: "Threads", href: "https://www.threads.net/@alataasss", bg: C.paper },
+  { label: "Gmail", href: "mailto:alataasss@gmail.com", bg: C.red },
+  { label: "GitHub", href: "https://github.com/alataasss", bg: "#FFD400" },
+  { label: "Vercel", href: "https://vercel.com/alataasss", bg: "#05A552" },
+];
+
+const STICKERS = [
+  { src: "/3.svg", pos: "left-3 top-4 sm:left-10 sm:top-8", size: "w-14 sm:w-24", rotate: -12 },
+  { src: "/7.svg", pos: "right-3 top-6 sm:right-12 sm:top-10", size: "w-12 sm:w-20", rotate: 10 },
+  { src: "/9.svg", pos: "right-4 bottom-8 sm:right-16 sm:bottom-10", size: "w-12 sm:w-20", rotate: -6 },
+];
+
+const SOCIAL_ITEM = (i: number): Variants => ({
+  hidden: { opacity: 0, y: 40, scale: 0.7, rotate: ((i * 37) % 24) - 12 },
+  show: { opacity: 1, y: 0, scale: 1, rotate: 0, transition: { type: "spring", stiffness: 380, damping: 15 } },
+});
+
+function SiteFooter() {
+  const ref = useRef<HTMLElement>(null);
+  return (
+    <footer ref={ref} className="relative pt-20 pb-10 px-6 border-t-[3px] border-[#1a1a1a] overflow-hidden" style={{ backgroundColor: C.lime }}>
+      <ScatteredDecor offset={1} />
+
+      {/* stickers you can throw around */}
+      {STICKERS.map((st, i) => (
+        <motion.img
+          key={st.src}
+          src={st.src}
+          alt=""
+          aria-hidden
+          draggable={false}
+          drag
+          dragConstraints={ref}
+          dragElastic={0.25}
+          dragTransition={{ bounceStiffness: 300, bounceDamping: 14 }}
+          initial={{ scale: 0, rotate: st.rotate - 40 }}
+          whileInView={{ scale: 1, rotate: st.rotate }}
+          viewport={{ once: true }}
+          transition={{ type: "spring", stiffness: 300, damping: 14, delay: 0.3 + i * 0.12 }}
+          whileHover={{ scale: 1.1, rotate: st.rotate + 8 }}
+          whileDrag={{ scale: 1.25, rotate: 0, cursor: "grabbing" }}
+          className={`absolute z-20 h-auto cursor-grab touch-none select-none ${st.pos} ${st.size}`}
+        />
+      ))}
+
+      <div className="relative z-10 max-w-5xl mx-auto text-center">
+        <RevealHeading as="h3" className="text-[clamp(2rem,6vw,4rem)] font-black mb-3 tracking-tighter">
+          <span style={{ color: C.ink }}>
+            <Words text="Built slowly." />
+          </span>{" "}
+          <span className="font-black" style={{ color: C.red }}>
+            <Words text="Written honestly." />
+          </span>
+        </RevealHeading>
+        <Reveal delay={0.1}>
+          <p className="text-lg mb-10 max-w-xl mx-auto">Still figuring things out.</p>
+        </Reveal>
+
+        <motion.div
+          className="flex flex-wrap justify-center gap-3 mb-12"
+          initial="hidden"
+          whileInView="show"
+          viewport={{ once: true, margin: "-40px" }}
+          variants={{ hidden: {}, show: { transition: { staggerChildren: 0.07, delayChildren: 0.15 } } }}
+        >
+          {SOCIALS.map((so, i) => (
+            <Magnetic key={so.label}>
+              <motion.a
+                href={so.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                variants={SOCIAL_ITEM(i)}
+                whileHover={{ y: -4, rotate: -2 }}
+                whileTap={{ scale: 0.95 }}
+                className="inline-block px-6 py-3 rounded-full font-bold text-sm border-[3px] border-[#1a1a1a] shadow-[4px_4px_0_0_#1a1a1a] transition-shadow hover:shadow-[6px_6px_0_0_#1a1a1a]"
+                style={{ backgroundColor: so.bg, color: [C.blue, C.red, C.ink, "#05A552"].includes(so.bg) ? C.paper : C.ink }}
+              >
+                {so.label}
+              </motion.a>
+            </Magnetic>
+          ))}
+        </motion.div>
+
+        <PopIn delay={0.2} className="mb-6">
+          <motion.button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            whileHover={{ y: -4 }}
+            whileTap={{ scale: 0.92 }}
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-full font-black text-xs uppercase tracking-wider border-[3px] border-[#1a1a1a] shadow-[4px_4px_0_0_#1a1a1a] bg-white"
+          >
+            back to top
+            <motion.span animate={{ y: [0, -4, 0] }} transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}>
+              ↑
+            </motion.span>
+          </motion.button>
+        </PopIn>
+
+        <p className="font-mono text-[10px] opacity-60 mb-3">psst · the stickers are draggable</p>
+        <p className="text-xs font-bold opacity-70">© {new Date().getFullYear()} ALI ALATAS · ALL RIGHTS RESERVED</p>
+      </div>
+    </footer>
+  );
+}
+
+/* =========================================================
    MAIN PAGE
 ========================================================= */
+// the yellow "of" box wipes in before the text settles
+const OF_BOX: Variants = {
+  hidden: { scaleX: 0, opacity: 0 },
+  show: { scaleX: 1, opacity: 1, transition: { type: "spring", stiffness: 300, damping: 22 } },
+};
+
 export default function Home() {
   const { scrollYProgress } = useScroll();
   const heroScale = useTransform(scrollYProgress, [0, 0.15], [1, 0.96]);
   const heroOpacity = useTransform(scrollYProgress, [0, 0.12], [1, 0.5]);
+  const { px, py } = usePointerParallax();
 
   return (
-    <div className="relative" style={{ backgroundColor: C.bg }}>
-      <EyeCursor />
-      <BouncingProfile />
+    <MotionConfig reducedMotion="user">
+      <div className="relative" style={{ backgroundColor: C.bg }}>
+        <ScrollProgress />
+        <EyeCursor />
+        <BouncingProfile />
 
-      {/* ============ HERO / PREFACE ============ */}
-      <section className="relative min-h-screen flex items-center justify-center px-6 overflow-hidden">
-        <ScatteredDecor offset={0} />
-        <motion.div style={{ scale: heroScale, opacity: heroOpacity }} className="relative z-10 max-w-4xl mx-auto text-center">
-          <Reveal>
-            <span className="inline-flex items-center gap-2 px-5 py-2 mb-8 rounded-full font-bold text-sm border-[3px] border-[#1a1a1a] shadow-[4px_4px_0_0_#1a1a1a] tracking-wide uppercase" style={{ backgroundColor: C.lime }}>
-              Preface
-            </span>
-          </Reveal>
+        {/* ============ HERO / PREFACE ============ */}
+        <section className="relative min-h-screen flex items-center justify-center px-6 overflow-hidden">
+          <Depth px={px} py={py} depth={-36} className="absolute inset-0">
+            <ScatteredDecor offset={0} />
+          </Depth>
+          <motion.div style={{ scale: heroScale, opacity: heroOpacity }} className="relative z-10 max-w-4xl mx-auto text-center">
+            <Depth px={px} py={py} depth={-22}>
+              <PopIn>
+                <span className="inline-flex items-center gap-2 px-5 py-2 mb-8 rounded-full font-bold text-sm border-[3px] border-[#1a1a1a] shadow-[4px_4px_0_0_#1a1a1a] tracking-wide uppercase" style={{ backgroundColor: C.lime }}>
+                  Preface
+                </span>
+              </PopIn>
+            </Depth>
 
-          <Reveal delay={0.1}>
-            <h1 className="text-[clamp(2.6rem,9vw,6.5rem)] font-black leading-[0.95] tracking-tighter mb-3">
-              <span className="block" style={{ color: C.ink }}>In Pursuit</span>
-              <span className="block">
-                <span className="inline-block px-2 sm:px-3 rounded-md leading-none align-baseline" style={{ backgroundColor: "#FFD400", color: C.ink }}>of</span> <span style={{ color: "#05A552" }}>Polymathy</span>
-              </span>
-            </h1>
-          </Reveal>
+            <Depth px={px} py={py} depth={26}>
+              <motion.h1 className="text-[clamp(2.6rem,9vw,6.5rem)] font-black leading-[0.95] tracking-tighter mb-3" initial="hidden" animate="show" variants={STAGGER}>
+                <span className="block" style={{ color: C.ink }}>
+                  <Words text="In Pursuit" />
+                </span>
+                <span className="block">
+                  <motion.span variants={OF_BOX} className="inline-block px-2 sm:px-3 rounded-md leading-none align-baseline origin-left" style={{ backgroundColor: "#FFD400", color: C.ink }}>
+                    of
+                  </motion.span>{" "}
+                  <span style={{ color: "#05A552" }}>
+                    <Letters text="Polymathy" />
+                  </span>
+                </span>
+              </motion.h1>
+            </Depth>
 
-          <Reveal delay={0.18}>
-            <p className="font-black text-base md:text-lg tracking-tight mb-8" style={{ color: C.ink }}>
-              by Ali Alatas, M.Sc.
-            </p>
-          </Reveal>
+            <Depth px={px} py={py} depth={14}>
+              <Reveal delay={0.7}>
+                <p className="font-black text-base md:text-lg tracking-tight mb-8" style={{ color: C.ink }}>
+                  by Ali Alatas, M.Sc.
+                </p>
+              </Reveal>
+            </Depth>
 
-          <Reveal delay={0.25}>
-            <p className="text-lg md:text-xl max-w-2xl mx-auto leading-relaxed text-[#1a1a1a]/80 mb-5">
-              This is an open notebook kept by{" "}
-              <span className="font-bold" style={{ color: C.blue }}>me</span>.
-              By profession I work in faith; by curiosity I wander into science, art, culture, and technology, and whatever rabbit hole seems worth exploring.
-            </p>
-          </Reveal>
+            <Depth px={px} py={py} depth={7}>
+              <Reveal delay={0.8}>
+                <p className="text-lg md:text-xl max-w-2xl mx-auto leading-relaxed text-[#1a1a1a]/80 mb-5">
+                  This is an open notebook kept by{" "}
+                  <span className="font-bold" style={{ color: C.blue }}>me</span>.
+                  By profession I work in faith; by curiosity I wander into science, art, culture, and technology, and whatever rabbit hole seems worth exploring.
+                </p>
+              </Reveal>
 
-          <Reveal delay={0.35}>
-            <p className="text-base md:text-lg max-w-2xl mx-auto leading-relaxed text-[#1a1a1a]/70">
-              It isn&apos;t a portfolio. It&apos;s a place for ideas, books, conversations, and the questions that keep following me around.{" "}
-              <span className="font-bold" style={{ color: C.red }}>The good stuff usually happens in the spaces between things.</span>
-            </p>
-          </Reveal>
+              <Reveal delay={0.9}>
+                <p className="text-base md:text-lg max-w-2xl mx-auto leading-relaxed text-[#1a1a1a]/70">
+                  It isn&apos;t a portfolio. It&apos;s a place for ideas, books, conversations, and the questions that keep following me around.{" "}
+                  <span className="font-bold" style={{ color: C.red }}>The good stuff usually happens in the spaces between things.</span>
+                </p>
+              </Reveal>
+            </Depth>
 
-          <motion.div animate={{ y: [0, 14, 0] }} transition={{ duration: 1.8, repeat: Infinity }} className="mt-14 inline-flex flex-col items-center gap-2">
-            <span className="text-xs font-bold tracking-widest uppercase">Scroll</span>
-            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth="2.5">
-              <path d="M12 5v14M19 12l-7 7-7-7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <motion.button
+              type="button"
+              aria-label="Scroll to the Polymath's Note"
+              onClick={() => document.getElementById("note")?.scrollIntoView({ behavior: "smooth" })}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, y: [0, 14, 0] }}
+              transition={{ opacity: { delay: 1.2 }, y: { duration: 1.8, repeat: Infinity } }}
+              whileHover={{ scale: 1.12 }}
+              whileTap={{ scale: 0.9 }}
+              className="mt-14 inline-flex flex-col items-center gap-2"
+            >
+              <span className="text-xs font-bold tracking-widest uppercase">Scroll</span>
+              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth="2.5">
+                <path d="M12 5v14M19 12l-7 7-7-7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </motion.button>
           </motion.div>
-        </motion.div>
-      </section>
+        </section>
 
-      <Marquee text="THE POLYMATH'S NOTE" color={C.ink} bg={C.lime} />
+        <Marquee text="THE POLYMATH'S NOTE" color={C.ink} bg={C.lime} />
 
-      {/* ============ THE POLYMATH'S NOTE ============ */}
-      <section className="relative py-32 px-6 overflow-hidden">
-        <ScatteredDecor offset={2} />
-        <div className="relative z-10 max-w-6xl mx-auto">
-          <Reveal>
-            <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.pink, color: C.ink }}>
-              Essays
-            </span>
-          </Reveal>
-          <Reveal delay={0.1}>
-            <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-4 max-w-4xl">
-              <span style={{ color: C.ink }}>The </span>
-              <span className="font-black" style={{ color: C.red }}>Polymath&apos;s</span>{" "}
-              <span style={{ color: C.blue }}>Note.</span>
-            </h2>
-          </Reveal>
-          <Reveal delay={0.2}>
-            <p className="text-2xl md:text-3xl font-bold mb-8 max-w-3xl" style={{ color: C.ink }}>
-              I&apos;ve literally never been the &ldquo;pick one thing and stick to it&rdquo; type.
-            </p>
-          </Reveal>
-          <div className="grid md:grid-cols-2 gap-10 max-w-5xl">
-            <Reveal delay={0.3}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80">
-                My brain runs like 47 tabs open at once: faith in one, some random physics rabbit hole in another, a design idea, a half-finished thought about a book I read at 2am, and a question I genuinely cannot stop thinking about.{" "}
-                <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>That chaos is the whole vibe.</span>{" "}
-                The writing here doesn&apos;t start because I have the answer. It starts because something quietly refuses to leave me alone, and honestly that&apos;s usually the good stuff.
-              </p>
-            </Reveal>
-            <Reveal delay={0.4}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80">
-                So this is basically my brain in public: notes, books, late-night thoughts, conversations I didn&apos;t want to lose, and ideas that are still a little undercooked.{" "}
-                <span className="font-bold" style={{ color: C.red }}>Some stay tiny. Some level up into full essays.</span>{" "}
-                Some never become anything clean at all, and i&apos;ve made peace with that. No pressure to be polished here, just curiosity doing its thing out loud, in real time, for whoever&apos;s reading.
-              </p>
-            </Reveal>
-          </div>
-        </div>
-      </section>
-
-      <Marquee text="THE MAP" color={C.paper} bg={C.red} />
-
-      {/* ============ THE MAP ============ */}
-      <section className="relative py-32 px-6 overflow-hidden" style={{ backgroundColor: C.paper }}>
-        <ScatteredDecor offset={4} />
-        <div className="relative z-10 max-w-7xl mx-auto grid lg:grid-cols-2 gap-16 items-start">
-          <div>
-            <Reveal>
-              <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.blue, color: C.paper }}>
-                Cartography of Curiosity
+        {/* ============ THE POLYMATH'S NOTE ============ */}
+        <section id="note" className="relative py-32 px-6 overflow-hidden">
+          <ScatteredDecor offset={2} />
+          <div className="relative z-10 max-w-6xl mx-auto">
+            <PopIn>
+              <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.pink, color: C.ink }}>
+                Essays
               </span>
-            </Reveal>
-            <Reveal delay={0.1}>
-              <h2 className="text-[clamp(2.5rem,7vw,5rem)] font-black leading-[0.95] tracking-tighter mb-6">
-                <span style={{ color: C.ink }}>The </span>
-                <span className="font-black" style={{ color: C.pink }}>Map.</span>
-              </h2>
-            </Reveal>
+            </PopIn>
+            <RevealHeading className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-4 max-w-4xl">
+              <span style={{ color: C.ink }}>
+                <Words text="The" />{" "}
+              </span>
+              <span className="font-black" style={{ color: C.red }}>
+                <Words text="Polymath's" />
+              </span>{" "}
+              <span style={{ color: C.blue }}>
+                <Words text="Note." />
+              </span>
+            </RevealHeading>
             <Reveal delay={0.2}>
-              <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">basically a live heatmap of whatever my brain is obsessed with rn.</p>
-            </Reveal>
-            <Reveal delay={0.3}>
-              <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
-                ok so picture my head as one of those{" "}
-                <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>weather radar things</span>, except instead of storms it&apos;s tracking{" "}
-                <span className="font-bold" style={{ color: "#05A552" }}>faith, fiqh, sufism, theology</span> glowing in the center, then big ideas, history, academia and research lighting up right next to them.
+              <p className="text-2xl md:text-3xl font-bold mb-8 max-w-3xl" style={{ color: C.ink }}>
+                I&apos;ve literally never been the &ldquo;pick one thing and stick to it&rdquo; type.
               </p>
             </Reveal>
-            <Reveal delay={0.4}>
-              <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
-                the hotter the patch, the more it&apos;s living in my head this week. teaching, community, social stuff, project drops, art, lit, culture, science, they&apos;re all{" "}
-                <span className="font-bold" style={{ color: C.blue }}>on the map at the same time</span>. no main character, no side quests. everything&apos;s kinda the main thing.
-              </p>
-            </Reveal>
-            <Reveal delay={0.5}>
-              <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80">
-                and yeah it&apos;s always shifting. some patches cool down, new ones spike out of nowhere bc i read one unhinged sentence at 2am. that&apos;s the whole vibe:{" "}
-                <span className="font-bold" style={{ color: C.red }}>curiosity that genuinely refuses to pick a lane.</span>
-              </p>
-            </Reveal>
+            <div className="grid md:grid-cols-2 gap-10 max-w-5xl">
+              <Parallax speed={16}>
+                <Reveal delay={0.3}>
+                  <p className="text-lg leading-relaxed text-[#1a1a1a]/80">
+                    My brain runs like <CountUp to={47} className="font-bold" /> tabs open at once: faith in one, some random physics rabbit hole in another, a design idea, a half-finished thought about a book I read at 2am, and a question I genuinely cannot stop thinking about.{" "}
+                    <Marker color={C.lime}>That chaos is the whole vibe.</Marker>{" "}
+                    The writing here doesn&apos;t start because I have the answer. It starts because something quietly refuses to leave me alone, and honestly that&apos;s usually the good stuff.
+                  </p>
+                </Reveal>
+              </Parallax>
+              <Parallax speed={40}>
+                <Reveal delay={0.4}>
+                  <p className="text-lg leading-relaxed text-[#1a1a1a]/80">
+                    So this is basically my brain in public: notes, books, late-night thoughts, conversations I didn&apos;t want to lose, and ideas that are still a little undercooked.{" "}
+                    <span className="font-bold" style={{ color: C.red }}>Some stay tiny. Some level up into full essays.</span>{" "}
+                    Some never become anything clean at all, and i&apos;ve made peace with that. No pressure to be polished here, just curiosity doing its thing out loud, in real time, for whoever&apos;s reading.
+                  </p>
+                </Reveal>
+              </Parallax>
+            </div>
           </div>
-          <Reveal delay={0.2}>
-            <div className="relative">
-              <RadarMap />
-              <div className="mt-4 text-center">
-                <span className="text-xs font-bold tracking-widest uppercase opacity-60">⟢ live heatmap · tap to lock it</span>
-              </div>
+        </section>
+
+        <Marquee text="THE MAP" color={C.paper} bg={C.red} />
+
+        {/* ============ THE MAP ============ */}
+        <section className="relative py-32 px-6 overflow-hidden" style={{ backgroundColor: C.paper }}>
+          <ScatteredDecor offset={4} />
+          <div className="relative z-10 max-w-7xl mx-auto grid lg:grid-cols-2 gap-16 items-start">
+            <div>
+              <PopIn>
+                <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.blue, color: C.paper }}>
+                  Cartography of Curiosity
+                </span>
+              </PopIn>
+              <RevealHeading className="text-[clamp(2.5rem,7vw,5rem)] font-black leading-[0.95] tracking-tighter mb-6">
+                <span style={{ color: C.ink }}>
+                  <Words text="The" />{" "}
+                </span>
+                <span className="font-black" style={{ color: C.pink }}>
+                  <Words text="Map." />
+                </span>
+              </RevealHeading>
+              <Reveal delay={0.2}>
+                <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">basically a live heatmap of whatever my brain is obsessed with rn.</p>
+              </Reveal>
+              <Reveal delay={0.3}>
+                <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
+                  ok so picture my head as one of those <Marker color={C.lime}>weather radar things</Marker>, except instead of storms it&apos;s tracking{" "}
+                  <span className="font-bold" style={{ color: "#05A552" }}>faith, fiqh, sufism, theology</span> glowing in the center, then big ideas, history, academia and research lighting up right next to them.
+                </p>
+              </Reveal>
+              <Reveal delay={0.4}>
+                <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
+                  the hotter the patch, the more it&apos;s living in my head this week. teaching, community, social stuff, project drops, art, lit, culture, science, they&apos;re all{" "}
+                  <span className="font-bold" style={{ color: C.blue }}>on the map at the same time</span>. no main character, no side quests. everything&apos;s kinda the main thing.
+                </p>
+              </Reveal>
+              <Reveal delay={0.5}>
+                <p className="text-base md:text-lg leading-relaxed text-[#1a1a1a]/80">
+                  and yeah it&apos;s always shifting. some patches cool down, new ones spike out of nowhere bc i read one unhinged sentence at 2am. that&apos;s the whole vibe:{" "}
+                  <span className="font-bold" style={{ color: C.red }}>curiosity that genuinely refuses to pick a lane.</span>
+                </p>
+              </Reveal>
             </div>
-          </Reveal>
-        </div>
-      </section>
+            <Parallax speed={24}>
+              <Reveal delay={0.2}>
+                <div className="relative">
+                  <RadarMap />
+                  <div className="mt-4 text-center">
+                    <span className="text-xs font-bold tracking-widest uppercase opacity-60">⟢ live heatmap · tap to lock it</span>
+                  </div>
+                </div>
+              </Reveal>
+            </Parallax>
+          </div>
+        </section>
 
-      <Marquee text="LOGBOOK" color={C.ink} bg={C.pink} />
+        <Marquee text="LOGBOOK" color={C.ink} bg={C.pink} />
 
-      {/* ============ LOGBOOK ============ */}
-      <LogbookSection />
+        {/* ============ LOGBOOK ============ */}
+        <LogbookSection />
 
-      <Marquee text="TILLNITE STUDIO" color={C.paper} bg={C.blue} />
+        <Marquee text="TILLNITE STUDIO" color={C.paper} bg={C.blue} />
 
-      <TillniteSection />
+        <TillniteSection />
 
-      {/* ============ FOOTER ============ */}
-      <footer className="relative pt-20 pb-10 px-6 border-t-[3px] border-[#1a1a1a] overflow-hidden" style={{ backgroundColor: C.lime }}>
-        <ScatteredDecor offset={1} />
-        <div className="relative z-10 max-w-5xl mx-auto text-center">
-          <Reveal>
-            <h3 className="text-[clamp(2rem,6vw,4rem)] font-black mb-3 tracking-tighter">
-              <span style={{ color: C.ink }}>Built slowly.</span>{" "}
-              <span className="font-black" style={{ color: C.red }}>Written honestly.</span>
-            </h3>
-          </Reveal>
-          <Reveal delay={0.1}>
-            <p className="text-lg mb-10 max-w-xl mx-auto">Still figuring things out.</p>
-          </Reveal>
-          <Reveal delay={0.2}>
-            <div className="flex flex-wrap justify-center gap-3 mb-12">
-              {[
-                { label: "Instagram", href: "https://instagram.com/alataasss", bg: C.pink },
-                { label: "Twitter", href: "https://twitter.com/alataasss", bg: C.blue },
-                { label: "X", href: "https://x.com/alataasss", bg: C.ink },
-                { label: "Threads", href: "https://www.threads.net/@alataasss", bg: C.paper },
-                { label: "Gmail", href: "mailto:alataasss@gmail.com", bg: C.red },
-                { label: "GitHub", href: "https://github.com/alataasss", bg: "#FFD400" },
-                { label: "Vercel", href: "https://vercel.com/alataasss", bg: "#05A552" },
-              ].map((s) => (
-                <motion.a key={s.label} href={s.href} target="_blank" rel="noopener noreferrer" whileHover={{ y: -4, rotate: -2 }} whileTap={{ scale: 0.95 }} className="px-6 py-3 rounded-full font-bold text-sm border-[3px] border-[#1a1a1a] shadow-[4px_4px_0_0_#1a1a1a] transition-shadow hover:shadow-[6px_6px_0_0_#1a1a1a]" style={{ backgroundColor: s.bg, color: [C.blue, C.red, C.ink, "#05A552"].includes(s.bg) ? C.paper : C.ink }}>
-                  {s.label}
-                </motion.a>
-              ))}
-            </div>
-          </Reveal>
-          <p className="text-xs font-bold opacity-70">© {new Date().getFullYear()} ALI ALATAS · ALL RIGHTS RESERVED</p>
-        </div>
-      </footer>
-    </div>
+        {/* ============ FOOTER ============ */}
+        <SiteFooter />
+      </div>
+    </MotionConfig>
   );
 }
