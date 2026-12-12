@@ -2,6 +2,8 @@
 
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { LOGBOOK_URL } from "@/lib/logbook";
+import { TILLNITE_URL } from "@/lib/tillnite";
 
 const ease = [0.16, 1, 0.3, 1] as const;
 
@@ -36,8 +38,8 @@ export default function MenuButton() {
   const navItems = [
     { href: "#categories", label: "Explore" },
     { href: "/the-polymath-note", label: "Note" },
-    { href: "https://logbook-alataasss.vercel.app", external: true, label: "Logbook" },
-    { href: "https://tillnite-studio.web.app", external: true, label: "Studio" },
+    { href: LOGBOOK_URL, external: true, label: "Logbook" },
+    { href: TILLNITE_URL, external: true, label: "Studio" },
     { href: "/the-map", label: "Map" },
   ];
 

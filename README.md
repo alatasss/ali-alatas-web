@@ -48,8 +48,8 @@ vercel --prod
 1. **Preface** — the bouncing draggable profile + hero copy
 2. **The Polymath's Note** — gen-z manifesto
 3. **The Map** — interest heatmap radar (16 lanes)
-4. **Logbook** — realtime "latest" feed → external link
-5. **Tillnite Studio** — library widget → external link
+4. **Logbook** — newest published posts, synced live with logbooks.vercel.app → external link
+5. **Tillnite Studio** — live shelf synced with Tillnite's catalog (books, availability, reading moods, newest arrivals) → external link
 6. **Footer** — socials (@alataasss)
 
 ## Project structure

@@ -1,7 +1,10 @@
 "use client";
 
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import { motion, AnimatePresence, useScroll, useTransform, useInView, useMotionValue, useSpring } from "framer-motion";
+import { MOODS, LOAN_DAYS, TILLNITE_URL, bookUrl, isReady, moodUrl, shelfStats, useTillniteShelf, type MoodKey, type ShelfData, type ShelfStats } from "@/lib/tillnite";
+import { LOGBOOK_URL, postUrl, useLogbookFeed, type LogbookData } from "@/lib/logbook";
+import type { LiveState, LiveStatus } from "@/lib/liveSync";
 
 // Brand colors
 const C = {
@@ -810,10 +813,9 @@ function RadarMap() {
 }
 
 /* =========================================================
-   LOGBOOK — realtime "latest entries" feed
+   LIVE WIDGET BITS — shared by the Logbook feed and the
+   Tillnite shelf (data sync lives in src/lib/liveSync.ts)
 ========================================================= */
-const LOGBOOK_URL = "https://logbook-alataasss.vercel.app";
-
 function relTime(from: number, now: number) {
   const s = Math.max(1, Math.floor((now - from) / 1000));
   if (s < 60) return `${s}s ago`;
@@ -822,27 +824,75 @@ function relTime(from: number, now: number) {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   const d = Math.floor(h / 24);
-  return `${d}d ago`;
+  if (d < 30) return `${d}d ago`;
+  if (d < 365) return `${Math.floor(d / 30)}mo ago`;
+  return `${Math.floor(d / 365)}y ago`;
 }
 
-function LogbookFeed() {
-  // Latest entries mirrored from the live logbook. Times tick in real-time.
-  const baseEntries = [
-    { title: "Orang-Orang yang Takut pada Masa Depan", tag: "Fiction", agoMs: 1000 * 60 * 6 },
-    { title: "Band Hits Perunggu: Lagu Gemilang & Komentar YouTube", tag: "Civilization", agoMs: 1000 * 60 * 48 },
-    { title: "Filosofis-Literer tentang Epistemologi Asa & Rasa", tag: "Fiction", agoMs: 1000 * 60 * 60 * 5 },
-    { title: "Main Character Energy, Tapi Bentuknya Stiker", tag: "Civilization", agoMs: 1000 * 60 * 60 * 20 },
-    { title: "Haru Biru: Mualaf, Kota dan Tuhan", tag: "Fiction", agoMs: 1000 * 60 * 60 * 32 },
-  ];
-  const [now, setNow] = useState(() => Date.now());
-  const mounted = useRef(Date.now());
+const SYNC_STATUS: Record<LiveStatus, { label: string; dot: string; pulse: boolean }> = {
+  idle: { label: "waking up", dot: "#FFD400", pulse: true },
+  syncing: { label: "syncing", dot: "#FFD400", pulse: true },
+  live: { label: "live", dot: C.red, pulse: true },
+  offline: { label: "offline", dot: C.paper, pulse: false },
+};
 
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
+// "Latest · live ● …… synced 09:41:07"
+function LiveHeader({ label, status, syncedAt, className = "" }: { label: string; status: LiveStatus; syncedAt: number | null; className?: string }) {
+  const st = SYNC_STATUS[status];
+  return (
+    <div className={`flex items-center justify-between gap-3 ${className}`}>
+      <div className="flex items-center gap-2">
+        <motion.div
+          animate={st.pulse ? { scale: [1, 1.4, 1], opacity: [1, 0.5, 1] } : { scale: 1, opacity: 1 }}
+          transition={st.pulse ? { duration: 1.4, repeat: Infinity } : { duration: 0.2 }}
+          className="w-3 h-3 rounded-full border-2 border-[#1a1a1a]"
+          style={{ backgroundColor: st.dot }}
+        />
+        <span className="font-black text-sm uppercase tracking-wide">
+          {label} · {st.label}
+        </span>
+      </div>
+      <span className="font-mono text-[10px] opacity-60">{syncedAt ? `synced ${new Date(syncedAt).toLocaleTimeString()}` : "--:--:--"}</span>
+    </div>
+  );
+}
 
-  const tagColor = (tag: string) => (tag === "Fiction" ? C.pink : C.blue);
+// A number that flips when its live value changes
+function LiveNumber({ value, className = "" }: { value: number | undefined; className?: string }) {
+  return (
+    <span className={`relative inline-flex overflow-hidden align-bottom ${className}`}>
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={value ?? "empty"}
+          initial={{ y: "-100%", opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={{ y: "100%", opacity: 0 }}
+          transition={{ type: "spring", stiffness: 400, damping: 30 }}
+        >
+          {value ?? "–"}
+        </motion.span>
+      </AnimatePresence>
+    </span>
+  );
+}
+
+/* =========================================================
+   LOGBOOK — newest posts, synced live with logbooks.vercel.app
+   (same Supabase data, see src/lib/logbook.ts)
+========================================================= */
+const CATEGORY_STYLE: Record<string, { bg: string; fg: string }> = {
+  fiction: { bg: C.pink, fg: C.ink },
+  civilization: { bg: C.blue, fg: C.paper },
+  academic: { bg: C.ink, fg: C.paper },
+  articles: { bg: C.red, fg: C.paper },
+  poetry: { bg: "#FFD400", fg: C.ink },
+  journal: { bg: C.paper, fg: C.ink },
+};
+const categoryStyle = (slug?: string) => CATEGORY_STYLE[slug ?? ""] ?? { bg: C.paper, fg: C.ink };
+
+function LogbookFeed({ sync }: { sync: LiveState<LogbookData> }) {
+  const feed = sync.data;
+  const now = sync.syncedAt ?? 0;
 
   return (
     <motion.div
@@ -850,119 +900,292 @@ function LogbookFeed() {
       className="relative p-7 rounded-3xl border-[3px] border-[#1a1a1a] shadow-[10px_10px_0_0_#1a1a1a]"
       style={{ backgroundColor: C.lime, transform: "rotate(2deg)" }}
     >
-      <div className="flex items-center justify-between mb-5">
-        <div className="flex items-center gap-2">
-          <motion.div
-            animate={{ scale: [1, 1.4, 1], opacity: [1, 0.5, 1] }}
-            transition={{ duration: 1.4, repeat: Infinity }}
-            className="w-3 h-3 rounded-full border-2 border-[#1a1a1a]"
-            style={{ backgroundColor: C.red }}
-          />
-          <span className="font-black text-sm uppercase tracking-wide">Latest · live</span>
-        </div>
-        <span className="font-mono text-[10px] opacity-60">{new Date(now).toLocaleTimeString()}</span>
-      </div>
+      <LiveHeader label="Latest" status={sync.status} syncedAt={sync.syncedAt} className="mb-5" />
 
       <ul className="space-y-3">
-        {baseEntries.map((e, i) => (
-          <motion.li
-            key={e.title}
-            initial={{ opacity: 0, x: -16 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.1 + i * 0.08 }}
-          >
-            <a
-              href={LOGBOOK_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group block border-b border-[#1a1a1a]/25 pb-3"
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-black border-2 border-[#1a1a1a]"
-                  style={{ backgroundColor: tagColor(e.tag), color: e.tag === "Fiction" ? C.ink : C.paper }}
-                >
-                  {e.tag}
-                </span>
-                <span className="font-mono text-[10px] opacity-60">{relTime(mounted.current - e.agoMs, now)}</span>
-              </div>
-              <span className="font-bold text-sm leading-snug group-hover:underline">{e.title}</span>
+        {feed ? (
+          feed.entries.map((e, i) => {
+            const tag = categoryStyle(e.category?.slug);
+            return (
+              <motion.li key={e.slug} layout initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.1 + i * 0.08 }}>
+                <a href={postUrl(e.slug)} target="_blank" rel="noopener noreferrer" className="group block border-b border-[#1a1a1a]/25 pb-3">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black border-2 border-[#1a1a1a]" style={{ backgroundColor: tag.bg, color: tag.fg }}>
+                      {e.category?.name ?? "Logbook"}
+                    </span>
+                    {e.publishedAt > 0 && (
+                      <span className="font-mono text-[10px] opacity-60" title={new Date(e.publishedAt).toLocaleString()}>
+                        {relTime(e.publishedAt, now)}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-bold text-sm leading-snug line-clamp-2 group-hover:underline">{e.title}</span>
+                </a>
+              </motion.li>
+            );
+          })
+        ) : sync.status === "offline" ? (
+          <li className="border-b border-[#1a1a1a]/25 pb-3 text-sm font-bold">
+            Can&apos;t reach the Logbook right now.{" "}
+            <a href={LOGBOOK_URL} target="_blank" rel="noopener noreferrer" className="underline">
+              Read it there
             </a>
-          </motion.li>
-        ))}
+          </li>
+        ) : (
+          [0, 1, 2, 3, 4].map((i) => (
+            <li key={i} className="border-b border-[#1a1a1a]/25 pb-3">
+              <div className="h-4 w-20 mb-2 rounded-full bg-[#1a1a1a]/15 animate-pulse" />
+              <div className="h-4 w-4/5 rounded bg-[#1a1a1a]/15 animate-pulse" />
+            </li>
+          ))
+        )}
       </ul>
+
+      <div className="mt-4 flex items-center justify-between gap-3 font-mono text-[10px] font-bold">
+        <span>
+          <LiveNumber value={feed?.total} /> entries so far
+        </span>
+        <a href={LOGBOOK_URL} target="_blank" rel="noopener noreferrer" className="underline">
+          see all →
+        </a>
+      </div>
     </motion.div>
   );
 }
 
-/* =========================================================
-   TILLNITE — mini library widget (login → borrow → return)
-========================================================= */
-const STUDIO_URL = "https://tillnite-studio.web.app";
+function LogbookSection() {
+  const ref = useRef<HTMLElement>(null);
+  // Only keep syncing while the section is (nearly) on screen
+  const inView = useInView(ref, { margin: "300px 0px 300px 0px" });
+  const sync = useLogbookFeed(inView);
+  const total = sync.data?.total;
 
-function LibraryCard() {
-  const steps = [
-    { n: "01", label: "Login", note: "tap in, get your card", color: C.lime },
-    { n: "02", label: "Browse", note: "scroll the shelves", color: C.blue },
-    { n: "03", label: "Borrow", note: "claim it for 14 days", color: C.pink },
-    { n: "04", label: "Return", note: "send it back, ez", color: C.red },
+  return (
+    <section ref={ref} className="relative py-32 px-6 overflow-hidden">
+      <ScatteredDecor offset={6} />
+      <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1.2fr_1fr] gap-12 items-start">
+        <div>
+          <Reveal>
+            <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.lime }}>
+              External archive
+            </span>
+          </Reveal>
+          <Reveal delay={0.1}>
+            <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
+              <span style={{ color: C.ink }}>The </span><span style={{ color: C.blue }}>Logbook.</span>
+            </h2>
+          </Reveal>
+          <Reveal delay={0.2}>
+            <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">A live timeline of papers, fiction, poetry, and 2am thoughts that actually stuck.</p>
+          </Reveal>
+          <Reveal delay={0.3}>
+            <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
+              This is the{" "}
+              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.pink }}>raw feed</span>{" "}
+              behind everything: academic papers, fiction, poetry, civilization takes, and journal notes
+              {total ? <>, <span className="font-bold">{total} entries</span> so far</> : null}. The latest ones on the right come straight from the Logbook, so they show up here the moment I hit publish.
+            </p>
+          </Reveal>
+          <Reveal delay={0.4}>
+            <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-8">
+              It lives on its own site so it feels like a real field journal, dated and{" "}
+              <span className="font-bold" style={{ color: C.red }}>a little messy on purpose.</span>
+            </p>
+          </Reveal>
+          <Reveal delay={0.5}>
+            <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={LOGBOOK_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.blue, color: C.paper }}>
+              Open latest entries
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </motion.a>
+          </Reveal>
+        </div>
+        <Reveal delay={0.2}>
+          <LogbookFeed sync={sync} />
+        </Reveal>
+      </div>
+    </section>
+  );
+}
+
+/* =========================================================
+   TILLNITE — live shelf, synced with Tillnite Studio's own
+   catalog (same Firestore data, see src/lib/tillnite.ts)
+========================================================= */
+const MOOD_STYLE: Record<MoodKey, { bg: string; fg: string }> = {
+  "midnight-theory": { bg: C.blue, fg: C.paper },
+  "16-after-office": { bg: C.lime, fg: C.ink },
+  "every-wake-up": { bg: "#FFD400", fg: C.ink },
+  "transit-transit": { bg: C.red, fg: C.paper },
+};
+const MOOD_LABEL: Record<string, string> = Object.fromEntries(MOODS.map((m) => [m.key, m.label]));
+
+function TillniteShelfCard({ sync, stats }: { sync: LiveState<ShelfData>; stats: ShelfStats | null }) {
+  const now = sync.syncedAt ?? 0;
+  const tiles = [
+    { n: stats?.total, label: "on the shelf", bg: C.paper },
+    { n: stats?.ready, label: "ready to borrow", bg: C.lime },
+    { n: stats?.out, label: "out on loan", bg: "#FFF5B5" },
   ];
-  const shelf = [
-    { title: "Fiqh & the City", status: "available" },
-    { title: "Notes on Sufism", status: "borrowed" },
-    { title: "A History of Slowness", status: "available" },
-    { title: "Late-Nite Essays", status: "available" },
-  ];
+
   return (
     <motion.div
       whileHover={{ rotate: 2, y: -8 }}
       className="relative p-7 rounded-3xl border-[3px] border-[#1a1a1a] shadow-[10px_10px_0_0_#1a1a1a]"
       style={{ backgroundColor: C.pink, transform: "rotate(-2deg)" }}
     >
-      <div className="font-mono text-xs mb-4 opacity-70">// the library, but make it fun</div>
+      <div className="font-mono text-xs mb-3 opacity-70">// the library, but make it fun</div>
 
-      {/* flow */}
-      <div className="grid grid-cols-2 gap-2 mb-5">
-        {steps.map((s, i) => (
-          <motion.div
-            key={s.n}
-            initial={{ opacity: 0, scale: 0.8 }}
-            whileInView={{ opacity: 1, scale: 1 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.1 + i * 0.08 }}
-            className="rounded-2xl border-[2px] border-[#1a1a1a] p-3"
-            style={{ backgroundColor: s.color, color: s.color === C.blue || s.color === C.red ? C.paper : C.ink }}
-          >
-            <div className="font-mono text-[10px] opacity-70">{s.n}</div>
-            <div className="font-black text-base leading-tight">{s.label}</div>
-            <div className="text-[11px] font-semibold opacity-80">{s.note}</div>
-          </motion.div>
+      <LiveHeader label="Shelf" status={sync.status} syncedAt={sync.syncedAt} className="mb-4" />
+
+      {/* shelf in numbers */}
+      <div className="grid grid-cols-3 gap-2 mb-2">
+        {tiles.map((t) => (
+          <div key={t.label} className="rounded-2xl border-[2px] border-[#1a1a1a] px-3 py-2.5" style={{ backgroundColor: t.bg }}>
+            <LiveNumber value={t.n} className="font-black text-2xl sm:text-3xl leading-none tracking-tight" />
+            <div className="text-[10px] sm:text-[11px] font-bold opacity-80 leading-tight mt-1">{t.label}</div>
+          </div>
         ))}
       </div>
 
-      {/* shelf */}
-      <ul className="space-y-2.5">
-        {shelf.map((b, i) => (
-          <motion.li
-            key={b.title}
-            initial={{ opacity: 0, x: 16 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: 0.4 + i * 0.06 }}
-            className="flex items-center justify-between rounded-xl border-2 border-[#1a1a1a] bg-white/60 px-3 py-2"
-          >
-            <span className="font-bold text-sm">{b.title}</span>
-            <span
-              className="px-2 py-0.5 rounded-full text-[10px] font-black border-2 border-[#1a1a1a]"
-              style={{ backgroundColor: b.status === "available" ? C.lime : "#FFF5B5" }}
+      {/* the four reading moods */}
+      <div className="grid grid-cols-2 gap-2 mb-5">
+        {MOODS.map((m, i) => {
+          const s = MOOD_STYLE[m.key];
+          const v = stats?.moods[m.key];
+          return (
+            <motion.a
+              key={m.key}
+              href={moodUrl(m.key)}
+              target="_blank"
+              rel="noopener noreferrer"
+              initial={{ opacity: 0, scale: 0.8 }}
+              whileInView={{ opacity: 1, scale: 1 }}
+              viewport={{ once: true }}
+              transition={{ delay: 0.1 + i * 0.08 }}
+              className="group block rounded-2xl border-[2px] border-[#1a1a1a] p-3"
+              style={{ backgroundColor: s.bg, color: s.fg }}
             >
-              {b.status === "available" ? "available" : "borrowed"}
-            </span>
-          </motion.li>
-        ))}
+              <div className="font-mono text-[10px] opacity-70">0{i + 1} · mood</div>
+              <div className="font-black text-base leading-tight group-hover:underline">{m.label}</div>
+              <div className="text-[11px] font-semibold opacity-80">{m.short}</div>
+              <div className="mt-2 font-mono text-[10px] font-bold">
+                {v ? (
+                  <>
+                    <LiveNumber value={v.free} />/{v.count} free now
+                  </>
+                ) : (
+                  "…"
+                )}
+              </div>
+            </motion.a>
+          );
+        })}
+      </div>
+
+      {/* newest arrivals */}
+      <div className="flex items-center justify-between mb-2">
+        <span className="font-black text-xs uppercase tracking-wide">Fresh on the shelf</span>
+        <span className="font-mono text-[10px] opacity-60">newest first</span>
+      </div>
+      <ul className="space-y-2.5">
+        {stats ? (
+          stats.fresh.map((b, i) => {
+            const ready = isReady(b);
+            return (
+              <motion.li key={b.id} layout initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.06 }}>
+                <a
+                  href={bookUrl(b.id)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group flex items-center justify-between gap-3 rounded-xl border-2 border-[#1a1a1a] bg-white/60 px-3 py-2"
+                >
+                  <span className="min-w-0">
+                    <span className="block font-bold text-sm leading-snug line-clamp-2 group-hover:underline">{b.title}</span>
+                    <span className="block font-mono text-[10px] opacity-60 truncate">
+                      {MOOD_LABEL[b.mood] ?? "The shelf"}
+                      {b.createdAt ? ` · added ${relTime(b.createdAt, now)}` : ""}
+                    </span>
+                  </span>
+                  <span
+                    className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black border-2 border-[#1a1a1a]"
+                    style={{ backgroundColor: ready ? C.lime : "#FFF5B5" }}
+                  >
+                    {ready ? "available" : "on loan"}
+                  </span>
+                </a>
+              </motion.li>
+            );
+          })
+        ) : sync.status === "offline" ? (
+          <li className="rounded-xl border-2 border-[#1a1a1a] bg-white/60 px-3 py-3 text-sm font-bold">
+            Can&apos;t reach the shelf right now.{" "}
+            <a href={TILLNITE_URL} target="_blank" rel="noopener noreferrer" className="underline">
+              Peek inside Tillnite
+            </a>
+          </li>
+        ) : (
+          [0, 1, 2].map((i) => <li key={i} className="h-[52px] rounded-xl border-2 border-[#1a1a1a]/30 bg-white/40 animate-pulse" />)
+        )}
       </ul>
     </motion.div>
+  );
+}
+
+function TillniteSection() {
+  const ref = useRef<HTMLElement>(null);
+  // Only keep syncing while the section is (nearly) on screen
+  const inView = useInView(ref, { margin: "300px 0px 300px 0px" });
+  const sync = useTillniteShelf(inView);
+  const stats = useMemo(() => (sync.data ? shelfStats(sync.data.books) : null), [sync.data]);
+
+  return (
+    <section ref={ref} className="relative py-32 px-6 overflow-hidden" style={{ backgroundColor: C.paper }}>
+      <ScatteredDecor offset={8} />
+      <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1fr_1.2fr] gap-12 items-start">
+        <Reveal delay={0.2}>
+          <TillniteShelfCard sync={sync} stats={stats} />
+        </Reveal>
+        <div>
+          <Reveal>
+            <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.red, color: C.paper }}>
+              Library
+            </span>
+          </Reveal>
+          <Reveal delay={0.1}>
+            <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
+              <span style={{ color: C.ink }}>Tillnite</span>{" "}
+              <span className="font-black" style={{ color: C.pink }}>Studio.</span>
+            </h2>
+          </Reveal>
+          <Reveal delay={0.2}>
+            <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">My little home library, now online, and yes, you can actually borrow stuff.</p>
+          </Reveal>
+          <Reveal delay={0.3}>
+            <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
+              Tillnite is where my rabbit holes live rent free:{" "}
+              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>{stats ? `${stats.total} real books` : "real books"}</span>{" "}
+              off my own shelves, sorted into four reading moods. You{" "}
+              <span className="font-bold" style={{ color: C.blue }}>login</span>, pick a mood, send a{" "}
+              <span className="font-bold" style={{ color: C.pink }}>borrow</span> request, and once I OK it the book is yours for {LOAN_DAYS} days. Then you{" "}
+              <span className="font-bold" style={{ color: C.red }}>return</span> it. Like a real library, minus the late-fee guilt trip.
+            </p>
+          </Reveal>
+          <Reveal delay={0.4}>
+            <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-8">
+              The shelf on that card is the same one, synced live: if it says{" "}
+              <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>available</span>, it&apos;s actually sitting there waiting for you. The name? Most of it gets built{" "}
+              <span className="font-bold" style={{ color: C.red }}>till nite</span>, way past closing time.
+            </p>
+          </Reveal>
+          <Reveal delay={0.5}>
+            <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href={TILLNITE_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.pink, color: C.ink }}>
+              Enter the library
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </motion.a>
+          </Reveal>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -1125,97 +1348,11 @@ export default function Home() {
       <Marquee text="LOGBOOK" color={C.ink} bg={C.pink} />
 
       {/* ============ LOGBOOK ============ */}
-      <section className="relative py-32 px-6 overflow-hidden">
-        <ScatteredDecor offset={6} />
-        <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1.2fr_1fr] gap-12 items-start">
-          <div>
-            <Reveal>
-              <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.lime }}>
-                External archive
-              </span>
-            </Reveal>
-            <Reveal delay={0.1}>
-              <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
-                <span style={{ color: C.ink }}>The </span><span style={{ color: C.blue }}>Logbook.</span>
-              </h2>
-            </Reveal>
-            <Reveal delay={0.2}>
-              <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">A realtime timeline of reads, drops, and 2am thoughts that actually stuck.</p>
-            </Reveal>
-            <Reveal delay={0.3}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
-                This is the{" "}
-                <span className="px-1.5 font-semibold" style={{ backgroundColor: C.pink }}>raw feed</span>{" "}
-                behind everything: fiction, civilization takes, essays in progress, and notes I post the second they happen. The latest entries on the right update in real time.
-              </p>
-            </Reveal>
-            <Reveal delay={0.4}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-8">
-                It lives on its own subdomain so it feels like a real field journal, dated and{" "}
-                <span className="font-bold" style={{ color: C.red }}>a little messy on purpose.</span>
-              </p>
-            </Reveal>
-            <Reveal delay={0.5}>
-              <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href="https://logbook-alataasss.vercel.app" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.blue, color: C.paper }}>
-                Open latest entries
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              </motion.a>
-            </Reveal>
-          </div>
-          <Reveal delay={0.2}>
-            <LogbookFeed />
-          </Reveal>
-        </div>
-      </section>
+      <LogbookSection />
 
       <Marquee text="TILLNITE STUDIO" color={C.paper} bg={C.blue} />
 
-      {/* ============ TILLNITE STUDIO ============ */}
-      <section className="relative py-32 px-6 overflow-hidden" style={{ backgroundColor: C.paper }}>
-        <ScatteredDecor offset={8} />
-        <div className="relative z-10 max-w-6xl mx-auto grid lg:grid-cols-[1fr_1.2fr] gap-12 items-start">
-          <Reveal delay={0.2}>
-            <LibraryCard />
-          </Reveal>
-          <div>
-            <Reveal>
-              <span className="inline-flex items-center gap-2 px-4 py-1.5 mb-6 rounded-full font-bold text-xs border-[2px] border-[#1a1a1a] uppercase tracking-wider" style={{ backgroundColor: C.red, color: C.paper }}>
-                Library
-              </span>
-            </Reveal>
-            <Reveal delay={0.1}>
-              <h2 className="text-[clamp(2.5rem,8vw,6rem)] font-black leading-[0.9] tracking-tighter mb-6">
-                <span style={{ color: C.ink }}>Tillnite</span>{" "}
-                <span className="font-black" style={{ color: C.pink }}>Studio.</span>
-              </h2>
-            </Reveal>
-            <Reveal delay={0.2}>
-              <p className="text-xl md:text-2xl font-bold mb-6 leading-snug">My little digital library, and yes, you can actually borrow stuff.</p>
-            </Reveal>
-            <Reveal delay={0.3}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-4">
-                Tillnite turned into a{" "}
-                <span className="px-1.5 font-semibold" style={{ backgroundColor: C.lime }}>full library app</span>: you{" "}
-                <span className="font-bold" style={{ color: C.blue }}>login</span>, browse the shelves, hit{" "}
-                <span className="font-bold" style={{ color: C.pink }}>borrow</span>, read it, then{" "}
-                <span className="font-bold" style={{ color: C.red }}>return</span> it when you&apos;re done. Like a real library, minus the late-fee guilt trip.
-              </p>
-            </Reveal>
-            <Reveal delay={0.4}>
-              <p className="text-lg leading-relaxed text-[#1a1a1a]/80 mb-8">
-                Books, essays, zines, and weird little reads I actually rate, all in one place. The name? Most of it gets built{" "}
-                <span className="font-bold" style={{ color: C.red }}>till nite</span>, way past closing time.
-              </p>
-            </Reveal>
-            <Reveal delay={0.5}>
-              <motion.a whileHover={{ x: 6, y: -3 }} whileTap={{ scale: 0.96 }} href="https://tillnite-studio.web.app" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-3 px-8 py-4 rounded-full font-bold text-base border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_0_#1a1a1a] transition-shadow hover:shadow-[8px_8px_0_0_#1a1a1a]" style={{ backgroundColor: C.pink, color: C.ink }}>
-                Enter the library
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M7 17L17 7M17 7H7M17 7V17" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              </motion.a>
-            </Reveal>
-          </div>
-        </div>
-      </section>
+      <TillniteSection />
 
       {/* ============ FOOTER ============ */}
       <footer className="relative pt-20 pb-10 px-6 border-t-[3px] border-[#1a1a1a] overflow-hidden" style={{ backgroundColor: C.lime }}>
